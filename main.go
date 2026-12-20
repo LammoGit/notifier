@@ -104,7 +104,6 @@ func main() {
 	options := []tls_client.HttpClientOption{
 		tls_client.WithTimeoutSeconds(30),
 		tls_client.WithClientProfile(profiles.Chrome_150),
-		tls_client.WithNotFollowRedirects(),
 		tls_client.WithCookieJar(jar),
 	}
 
