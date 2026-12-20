@@ -19,6 +19,7 @@ import (
 	"log"
 	"net"
 	"net/smtp"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -44,10 +45,12 @@ var (
 
 // PageTarget notification target page info
 type PageTarget struct {
-	URL       string
-	Alg       string
-	Selectors []string
-	Hash      []byte
+	URL         string
+	Alg         string
+	Selectors   []string
+	Hash        []byte
+	PendingHash []byte
+	Content     []string
 }
 
 // Config holds notification channel settings and per-URL routing
@@ -227,7 +230,9 @@ func checkPage(ctx context.Context, client tls_client.HttpClient, cfg *Config, t
 		})
 	}
 
-	content := []byte(extracted.String())
+	lines := strings.Split(extracted.String(), "\n")
+	sort.Strings(lines)
+	content := []byte(strings.Join(lines, "\n"))
 	if len(content) == 0 {
 		fmt.Printf("Warning: selectors %v matched nothing on %s\n", selectors, target.URL)
 		return
@@ -239,11 +244,72 @@ func checkPage(ctx context.Context, client tls_client.HttpClient, cfg *Config, t
 		return
 	}
 
+	hadContent := target.Content != nil
+	if !hadContent {
+		target.Content = lines
+	}
+
 	if target.Hash == nil || !bytes.Equal(target.Hash, newHash) {
+		// Require the new content to be stable across two checks before notifying.
+		if target.Hash != nil && !bytes.Equal(target.PendingHash, newHash) {
+			if hadContent {
+				printContentDiff(target.URL, target.Content, lines)
+			}
+			target.PendingHash = newHash
+			fmt.Printf("Content changed for %s; waiting for next check to confirm\n", target.URL)
+			return
+		}
 		msg := fmt.Sprintf("URL %s has been updated!", target.URL)
 		sendNotifications(ctx, client, cfg, target, doc, msg)
 		target.Hash = newHash
+		target.PendingHash = nil
+		target.Content = lines
 		fmt.Printf("(%x) URL %s has been updated!\n", newHash[:6], target.URL)
+	} else {
+		target.PendingHash = nil
+	}
+}
+
+// printContentDiff prints a limited summary of added and removed lines
+func printContentDiff(pageURL string, oldLines, newLines []string) {
+	oldCounts := make(map[string]int, len(oldLines))
+	for _, line := range oldLines {
+		oldCounts[line]++
+	}
+	newCounts := make(map[string]int, len(newLines))
+	for _, line := range newLines {
+		newCounts[line]++
+	}
+
+	var added, removed []string
+	for line, count := range newCounts {
+		for i := count - oldCounts[line]; i > 0; i-- {
+			added = append(added, line)
+		}
+	}
+	for line, count := range oldCounts {
+		for i := count - newCounts[line]; i > 0; i-- {
+			removed = append(removed, line)
+		}
+	}
+	sort.Strings(added)
+	sort.Strings(removed)
+
+	const maxLines = 10
+	fmt.Printf("Changes for %s:\n", pageURL)
+	for i, line := range removed {
+		if i >= maxLines {
+			fmt.Printf("  ... and %d more removed lines\n", len(removed)-maxLines)
+			break
+		}
+		fmt.Printf("  - %.300s\n", line)
+	}
+	for i, line := range added {
+		if i >= maxLines {
+			fmt.Printf("  ... and %d more added lines\n", len(added)-maxLines)
+			break
+		}
+		fmt.Printf("  + %.300s\n", line)
 	}
 }
 
