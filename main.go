@@ -43,6 +43,8 @@ var (
 	maxIconSize int64 = 1 << 20
 )
 
+const hostRequestDelay = 5 * time.Second
+
 // PageTarget notification target page info
 type PageTarget struct {
 	URL         string
@@ -161,6 +163,13 @@ func main() {
 
 			for {
 				for idx := range pages {
+					if idx > 0 {
+						select {
+						case <-ctx.Done():
+							return
+						case <-time.After(hostRequestDelay):
+						}
+					}
 					checkPage(ctx, client, &cfg, &pages[idx])
 				}
 
