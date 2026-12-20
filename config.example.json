@@ -1,0 +1,26 @@
+{
+  "email": {
+    "host": "smtp.example.com",
+    "port": 587,
+    "username": "notifier@example.com",
+    "password": "app-password",
+    "from": "notifier@example.com"
+  },
+  "telegram": {
+    "token": "123456789:your-bot-token"
+  },
+  "routes": {
+    "https://go.dev/blog/": {
+      "system": true,
+      "email": ["you@example.com"],
+      "telegram": ["123456789"]
+    },
+    "https://github.blog/": {
+      "system": false,
+      "telegram": ["@my_channel"]
+    },
+    "*": {
+      "system": true
+    }
+  }
+}
