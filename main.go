@@ -7,6 +7,7 @@ import (
 	"crypto/sha1"
 	"crypto/sha256"
 	"crypto/tls"
+	"database/sql"
 	"encoding/base64"
 	"encoding/csv"
 	"encoding/json"
@@ -35,24 +36,36 @@ import (
 	tls_client "github.com/bogdanfinn/tls-client"
 	"github.com/bogdanfinn/tls-client/profiles"
 	"github.com/gen2brain/beeep"
+	_ "github.com/mattn/go-sqlite3"
 	_ "github.com/sergeymakinen/go-ico"
 )
 
 var (
-	maxPageSize int64 = 1 << 60
-	maxIconSize int64 = 1 << 20
+	maxPageSize      int64 = 1 << 60
+	maxIconSize      int64 = 1 << 20
+	defaultSelectors       = []string{"a", "p", "h1", "h2", "h3", "h4", "h5", "h6", "span", "li", "ul"}
 )
 
-const hostRequestDelay = 5 * time.Second
+const (
+	hostRequestDelay    = 5 * time.Second
+	databaseFile        = "notifier.db"
+	legacyPagesFile     = "pages.csv"
+	legacyPendingFile   = "pending.json"
+	fetchAttempts       = 3
+	maxConcurrentChecks = 4
+
+	channelSystem   = "system"
+	channelEmail    = "email"
+	channelTelegram = "telegram"
+)
 
 // PageTarget notification target page info
 type PageTarget struct {
-	URL         string
-	Alg         string
-	Selectors   []string
-	Hash        []byte
-	PendingHash []byte
-	Content     []string
+	URL       string
+	Alg       string
+	Selectors []string
+	Hash      []byte
+	Content   []string
 }
 
 // Config holds notification channel settings and per-URL routing
@@ -80,63 +93,61 @@ type Route struct {
 	Telegram []string `json:"telegram"`
 }
 
+type PendingNotification struct {
+	ID      int64  `json:"id"`
+	URL     string `json:"url"`
+	Channel string `json:"channel"`
+	Target  string `json:"target,omitempty"`
+	Message string `json:"message"`
+	Icon    []byte `json:"icon,omitempty"`
+}
+
+type store struct {
+	db *sql.DB
+}
+
 func main() {
 	cfg, err := loadConfig()
 	if err != nil {
 		log.Fatal(err)
 	}
 
+	state, err := openStore(databaseFile)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer state.close()
+
+	pendingCount, err := state.pendingCount()
+	if err != nil {
+		log.Fatal(err)
+	}
+	pageCount, err := state.pageCount()
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("Loaded %d pages and %d pending notifications\n", pageCount, pendingCount)
+
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 
-	file, err := os.Open("pages.csv")
+	pages, err := state.pages()
 	if err != nil {
-		fmt.Println(err)
-		os.Exit(1)
+		log.Fatal(err)
 	}
-	defer file.Close()
 
-	r := csv.NewReader(file)
 	hostTargets := make(map[string][]PageTarget)
-
-	for i := 1; ; i++ {
-		field, err := r.Read()
-		if errors.Is(err, io.EOF) {
-			break
-		}
+	for _, target := range pages {
+		parsedURL, err := u.ParseRequestURI(target.URL)
 		if err != nil {
-			fmt.Printf("Line %d: CSV read error: %v\n", i, err)
+			fmt.Printf("Skipping invalid URL %q in database: %v\n", target.URL, err)
 			continue
 		}
-
-		if len(field) != 3 {
-			fmt.Printf("Line %d: page entry must consist of 3 fields (URL, algorithm, base64 hash)\n", i)
-			continue
-		}
-
-		parsedURL, err := u.ParseRequestURI(field[0])
-		if err != nil {
-			fmt.Printf("Line %d: invalid URL in first column: %v\n", i, err)
-			continue
-		}
-
-		var hash []byte
-		if field[2] != "" {
-			hash, err = base64.RawStdEncoding.DecodeString(field[2])
-		} else {
-			hash = nil
-		}
-		if err != nil {
-			fmt.Printf("Line %d: invalid base64 hash in third column: %v\n", i, err)
-			continue
-		}
-
-		hostTargets[parsedURL.Host] = append(hostTargets[parsedURL.Host], PageTarget{
-			URL:       parsedURL.String(),
-			Alg:       field[1],
-			Selectors: []string{"a", "p", "h1", "h2", "h3", "h4", "h5", "h6", "span", "li", "ul"},
-			Hash:      hash,
-		})
+		target.Selectors = defaultSelectors
+		hostTargets[parsedURL.Host] = append(hostTargets[parsedURL.Host], target)
+	}
+	if len(pages) == 0 {
+		fmt.Println("No pages configured in notifier.db")
 	}
 
 	reportConfigIssues(&cfg, hostTargets)
@@ -156,6 +167,7 @@ func main() {
 		return
 	}
 
+	sem := make(chan struct{}, maxConcurrentChecks)
 	for _, targets := range hostTargets {
 		wg.Add(1)
 		go func(pages []PageTarget) {
@@ -170,7 +182,13 @@ func main() {
 						case <-time.After(hostRequestDelay):
 						}
 					}
-					checkPage(ctx, client, &cfg, &pages[idx])
+					select {
+					case <-ctx.Done():
+						return
+					case sem <- struct{}{}:
+					}
+					checkPage(ctx, client, &cfg, state, &pages[idx])
+					<-sem
 				}
 
 				select {
@@ -185,25 +203,15 @@ func main() {
 	<-ctx.Done()
 	fmt.Println("\nShutting down gracefully...")
 	wg.Wait()
-
-	var pages []PageTarget
-	for _, targets := range hostTargets {
-		pages = append(pages, targets...)
-	}
-	save("pages.csv", pages)
 }
 
 // checkPage checks whether page has changed
-func checkPage(ctx context.Context, client tls_client.HttpClient, cfg *Config, target *PageTarget) {
-	req, err := newGetRequest(ctx, target.URL)
-	if err != nil {
-		fmt.Printf("Error creating request for %s: %v\n", target.URL, err)
-		return
-	}
+func checkPage(ctx context.Context, client tls_client.HttpClient, cfg *Config, state *store, target *PageTarget) {
+	retryPending(ctx, client, cfg, state, target.URL)
 
-	resp, err := client.Do(req)
+	resp, err := fetchPage(ctx, client, target.URL)
 	if err != nil {
-		if !errors.Is(err, context.Canceled) {
+		if !errors.Is(err, context.Canceled) && ctx.Err() == nil {
 			fmt.Printf("Error fetching %s: %v\n", target.URL, err)
 		}
 		return
@@ -259,24 +267,48 @@ func checkPage(ctx context.Context, client tls_client.HttpClient, cfg *Config, t
 	}
 
 	if target.Hash == nil || !bytes.Equal(target.Hash, newHash) {
-		// Require the new content to be stable across two checks before notifying.
-		if target.Hash != nil && !bytes.Equal(target.PendingHash, newHash) {
-			if hadContent {
-				printContentDiff(target.URL, target.Content, lines)
-			}
-			target.PendingHash = newHash
-			fmt.Printf("Content changed for %s; waiting for next check to confirm\n", target.URL)
-			return
+		if hadContent {
+			printContentDiff(target.URL, target.Content, lines)
 		}
 		msg := fmt.Sprintf("URL %s has been updated!", target.URL)
-		sendNotifications(ctx, client, cfg, target, doc, msg)
+		if err := sendNotifications(ctx, client, cfg, state, target, doc, msg, newHash); err != nil {
+			fmt.Printf("Error queueing notifications for %s: %v\n", target.URL, err)
+			return
+		}
 		target.Hash = newHash
-		target.PendingHash = nil
 		target.Content = lines
 		fmt.Printf("(%x) URL %s has been updated!\n", newHash[:6], target.URL)
-	} else {
-		target.PendingHash = nil
 	}
+}
+
+// fetchPage fetches a URL, retrying transient network and server errors
+func fetchPage(ctx context.Context, client tls_client.HttpClient, pageURL string) (*http.Response, error) {
+	var lastErr error
+	for attempt := 1; attempt <= fetchAttempts; attempt++ {
+		req, err := newGetRequest(ctx, pageURL)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := client.Do(req)
+		if err == nil && (resp.StatusCode < 500 || attempt == fetchAttempts) {
+			return resp, nil
+		}
+		if err == nil {
+			resp.Body.Close()
+			lastErr = fmt.Errorf("unexpected status %d", resp.StatusCode)
+		} else {
+			lastErr = err
+		}
+		if ctx.Err() != nil || attempt == fetchAttempts {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(time.Duration(attempt) * 2 * time.Second):
+		}
+	}
+	return nil, lastErr
 }
 
 // printContentDiff prints a limited summary of added and removed lines
@@ -425,7 +457,7 @@ func reportConfigIssues(cfg *Config, hostTargets map[string][]PageTarget) {
 			}
 		}
 		if !found {
-			fmt.Printf("Warning: route %s does not match any URL in pages.csv\n", routeURL)
+			fmt.Printf("Warning: route %s does not match any URL in the database\n", routeURL)
 		}
 	}
 }
@@ -441,7 +473,7 @@ func (c *Config) routeFor(pageURL string) (Route, string) {
 	return Route{}, ""
 }
 
-func sendNotifications(ctx context.Context, client tls_client.HttpClient, cfg *Config, target *PageTarget, doc *goquery.Document, msg string) {
+func sendNotifications(ctx context.Context, client tls_client.HttpClient, cfg *Config, state *store, target *PageTarget, doc *goquery.Document, msg string, newHash []byte) error {
 	route, routeKey := cfg.routeFor(target.URL)
 	if routeKey == "" {
 		fmt.Printf("No route configured for %s; sending system notification only\n", target.URL)
@@ -449,42 +481,383 @@ func sendNotifications(ctx context.Context, client tls_client.HttpClient, cfg *C
 		fmt.Printf("Using route %q for %s (email: %d, telegram: %d)\n", routeKey, target.URL, len(route.Email), len(route.Telegram))
 	}
 
+	var jobs []PendingNotification
 	if route.System == nil || *route.System {
 		icon := fetchFavicon(ctx, client, target.URL, doc)
 		if len(icon) == 0 {
 			icon = []byte{}
 		}
-		if err := beeep.Notify(target.URL, msg, icon); err != nil {
-			fmt.Printf("Error sending system notification for %s: %v\n", target.URL, err)
-		} else {
+		jobs = append(jobs, PendingNotification{
+			URL:     target.URL,
+			Channel: channelSystem,
+			Message: msg,
+			Icon:    icon,
+		})
+	}
+
+	for _, to := range route.Email {
+		jobs = append(jobs, PendingNotification{
+			URL:     target.URL,
+			Channel: channelEmail,
+			Target:  to,
+			Message: msg,
+		})
+	}
+
+	for _, chatID := range route.Telegram {
+		if strings.Contains(chatID, ":") {
+			fmt.Printf("Error sending Telegram message for %s: the telegram value looks like a bot token, not a chat ID; use a numeric chat ID or @channel username\n", target.URL)
+			continue
+		}
+		jobs = append(jobs, PendingNotification{
+			URL:     target.URL,
+			Channel: channelTelegram,
+			Target:  chatID,
+			Message: msg,
+		})
+	}
+
+	stored, err := state.commitChange(target.URL, newHash, jobs)
+	if err != nil {
+		return fmt.Errorf("save change: %w", err)
+	}
+
+	for _, item := range stored {
+		if err := sendPending(ctx, client, cfg, item); err != nil {
+			fmt.Printf("Error sending %s notification for %s: %v (kept in pending for retry)\n", item.Channel, target.URL, err)
+			continue
+		}
+		if err := state.remove(item.ID); err != nil {
+			fmt.Printf("Error removing sent %s notification for %s: %v\n", item.Channel, target.URL, err)
+			continue
+		}
+		switch item.Channel {
+		case channelSystem:
 			fmt.Printf("System notification sent for %s\n", target.URL)
+		case channelEmail:
+			fmt.Printf("Email sent to %s for %s\n", item.Target, target.URL)
+		case channelTelegram:
+			fmt.Printf("Telegram message sent to %s for %s\n", item.Target, target.URL)
 		}
+	}
+	return nil
+}
+
+func retryPending(ctx context.Context, client tls_client.HttpClient, cfg *Config, state *store, pageURL string) {
+	items, err := state.forURL(pageURL)
+	if err != nil {
+		fmt.Printf("Error loading pending notifications for %s: %v\n", pageURL, err)
+		return
+	}
+	for _, item := range items {
+		if err := sendPending(ctx, client, cfg, item); err != nil {
+			fmt.Printf("Error retrying %s notification for %s: %v\n", item.Channel, item.URL, err)
+			continue
+		}
+		if err := state.remove(item.ID); err != nil {
+			fmt.Printf("Error removing retried %s notification for %s: %v\n", item.Channel, item.URL, err)
+			continue
+		}
+		fmt.Printf("Retried %s notification for %s successfully\n", item.Channel, item.URL)
+	}
+}
+
+func sendPending(ctx context.Context, client tls_client.HttpClient, cfg *Config, item PendingNotification) error {
+	switch item.Channel {
+	case channelSystem:
+		icon := item.Icon
+		if icon == nil {
+			icon = []byte{}
+		}
+		return beeep.Notify(item.URL, item.Message, icon)
+	case channelEmail:
+		subject := fmt.Sprintf("Page updated: %s", item.URL)
+		return sendEmail(cfg.Email, item.Target, subject, item.Message)
+	case channelTelegram:
+		return sendTelegram(ctx, client, cfg.Telegram.Token, item.Target, item.Message)
+	default:
+		return fmt.Errorf("unknown notification channel %q", item.Channel)
+	}
+}
+
+func openStore(path string) (*store, error) {
+	db, err := sql.Open("sqlite3", path)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+
+	s := &store{db: db}
+	if err := s.init(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := s.importLegacyPages(legacyPagesFile); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := s.importLegacyPending(legacyPendingFile); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *store) init() error {
+	stmts := []string{
+		`PRAGMA busy_timeout = 5000`,
+		`CREATE TABLE IF NOT EXISTS pages (
+			url TEXT PRIMARY KEY,
+			alg TEXT NOT NULL,
+			hash BLOB
+		)`,
+		`CREATE TABLE IF NOT EXISTS pending (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			url TEXT NOT NULL,
+			channel TEXT NOT NULL,
+			target TEXT NOT NULL DEFAULT '',
+			message TEXT NOT NULL,
+			icon BLOB
+		)`,
+	}
+	for _, stmt := range stmts {
+		if _, err := s.db.Exec(stmt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *store) close() error { return s.db.Close() }
+
+func (s *store) pendingCount() (int, error) {
+	var count int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM pending`).Scan(&count)
+	return count, err
+}
+
+func (s *store) pageCount() (int, error) {
+	var count int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM pages`).Scan(&count)
+	return count, err
+}
+
+func (s *store) pages() ([]PageTarget, error) {
+	rows, err := s.db.Query(`SELECT url, alg, hash FROM pages ORDER BY rowid`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var pages []PageTarget
+	for rows.Next() {
+		var page PageTarget
+		if err := rows.Scan(&page.URL, &page.Alg, &page.Hash); err != nil {
+			return nil, err
+		}
+		pages = append(pages, page)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return pages, nil
+}
+
+func (s *store) commitChange(pageURL string, newHash []byte, items []PendingNotification) ([]PendingNotification, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	res, err := tx.Exec(`UPDATE pages SET hash = ? WHERE url = ?`, newHash, pageURL)
+	if err != nil {
+		return nil, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return nil, err
+	}
+	if affected == 0 {
+		return nil, fmt.Errorf("page %s not found in database", pageURL)
 	}
 
-	if len(route.Email) > 0 {
-		subject := fmt.Sprintf("Page updated: %s", target.URL)
-		for _, to := range route.Email {
-			if err := sendEmail(cfg.Email, to, subject, msg); err != nil {
-				fmt.Printf("Error sending email to %s for %s: %v\n", to, target.URL, err)
-			} else {
-				fmt.Printf("Email sent to %s for %s\n", to, target.URL)
+	stored := make([]PendingNotification, 0, len(items))
+	for _, item := range items {
+		res, err := tx.Exec(
+			`INSERT INTO pending (url, channel, target, message, icon) VALUES (?, ?, ?, ?, ?)`,
+			item.URL, item.Channel, item.Target, item.Message, item.Icon,
+		)
+		if err != nil {
+			return nil, err
+		}
+		id, err := res.LastInsertId()
+		if err != nil {
+			return nil, err
+		}
+		item.ID = id
+		stored = append(stored, item)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return stored, nil
+}
+
+func (s *store) remove(id int64) error {
+	_, err := s.db.Exec(`DELETE FROM pending WHERE id = ?`, id)
+	return err
+}
+
+func (s *store) forURL(pageURL string) ([]PendingNotification, error) {
+	rows, err := s.db.Query(
+		`SELECT id, url, channel, target, message, icon FROM pending WHERE url = ? ORDER BY id`,
+		pageURL,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var items []PendingNotification
+	for rows.Next() {
+		var item PendingNotification
+		if err := rows.Scan(&item.ID, &item.URL, &item.Channel, &item.Target, &item.Message, &item.Icon); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+func (s *store) importLegacyPages(path string) error {
+	file, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("open %s: %w", path, err)
+	}
+	defer file.Close()
+
+	type legacyPage struct {
+		url  string
+		alg  string
+		hash []byte
+	}
+	var pages []legacyPage
+	index := make(map[string]int)
+
+	r := csv.NewReader(file)
+	for line := 1; ; line++ {
+		field, err := r.Read()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("read %s line %d: %w", path, line, err)
+		}
+		if len(field) != 3 {
+			return fmt.Errorf("%s line %d: expected 3 fields (URL, algorithm, base64 hash)", path, line)
+		}
+
+		parsedURL, err := u.ParseRequestURI(field[0])
+		if err != nil {
+			return fmt.Errorf("%s line %d: invalid URL: %w", path, line, err)
+		}
+
+		var pageHash []byte
+		if field[2] != "" {
+			pageHash, err = base64.RawStdEncoding.DecodeString(field[2])
+			if err != nil {
+				return fmt.Errorf("%s line %d: invalid base64 hash: %w", path, line, err)
 			}
 		}
+
+		page := legacyPage{url: parsedURL.String(), alg: field[1], hash: pageHash}
+		if i, ok := index[page.url]; ok {
+			pages[i] = page
+		} else {
+			index[page.url] = len(pages)
+			pages = append(pages, page)
+		}
+	}
+	if len(pages) == 0 {
+		return nil
 	}
 
-	if len(route.Telegram) > 0 {
-		for _, chatID := range route.Telegram {
-			if strings.Contains(chatID, ":") {
-				fmt.Printf("Error sending Telegram message for %s: the telegram value looks like a bot token, not a chat ID; use a numeric chat ID or @channel username\n", target.URL)
-				continue
-			}
-			if err := sendTelegram(ctx, client, cfg.Telegram.Token, chatID, msg); err != nil {
-				fmt.Printf("Error sending Telegram message to %s for %s: %v\n", chatID, target.URL, err)
-			} else {
-				fmt.Printf("Telegram message sent to %s for %s\n", chatID, target.URL)
-			}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	inserted := 0
+	for _, page := range pages {
+		res, err := tx.Exec(
+			`INSERT OR IGNORE INTO pages (url, alg, hash) VALUES (?, ?, ?)`,
+			page.url, page.alg, page.hash,
+		)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err == nil {
+			inserted += int(n)
 		}
 	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if err := os.Remove(path); err != nil {
+		fmt.Printf("Warning: could not remove migrated %s: %v\n", path, err)
+	}
+	fmt.Printf("Migrated %d new pages from %s to %s\n", inserted, path, databaseFile)
+	return nil
+}
+
+func (s *store) importLegacyPending(path string) error {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read %s: %w", path, err)
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil
+	}
+
+	var items []PendingNotification
+	if err := json.Unmarshal(data, &items); err != nil {
+		return fmt.Errorf("parse %s: %w", path, err)
+	}
+	if len(items) == 0 {
+		return nil
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, item := range items {
+		if _, err := tx.Exec(
+			`INSERT INTO pending (url, channel, target, message, icon) VALUES (?, ?, ?, ?, ?)`,
+			item.URL, item.Channel, item.Target, item.Message, item.Icon,
+		); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if err := os.Remove(path); err != nil {
+		fmt.Printf("Warning: could not remove migrated %s: %v\n", path, err)
+	}
+	fmt.Printf("Migrated %d pending notifications from %s to %s\n", len(items), path, databaseFile)
+	return nil
 }
 
 func sendEmail(cfg EmailConfig, to, subject, body string) error {
@@ -581,7 +954,11 @@ func sendTelegram(ctx context.Context, client tls_client.HttpClient, token, chat
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		var urlErr *u.Error
+		if errors.As(err, &urlErr) {
+			return fmt.Errorf("Telegram request failed: %w", urlErr.Err)
+		}
+		return fmt.Errorf("Telegram request failed: %s", strings.ReplaceAll(err.Error(), token, "<redacted>"))
 	}
 	defer resp.Body.Close()
 
@@ -661,26 +1038,6 @@ func fetchFavicon(ctx context.Context, client tls_client.HttpClient, pageURL str
 		}
 		return buf.Bytes()
 	}
-	return nil
-}
-
-// save saves pages to csv file
-func save(path string, pages []PageTarget) error {
-	file, err := os.Create(path)
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-
-	w := csv.NewWriter(file)
-	for _, page := range pages {
-		url := page.URL
-		alg := page.Alg
-		hash := base64.RawStdEncoding.EncodeToString(page.Hash)
-		w.Write([]string{url, alg, hash})
-	}
-	w.Flush()
-
 	return nil
 }
 

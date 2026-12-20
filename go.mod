@@ -7,6 +7,7 @@ require (
 	github.com/bogdanfinn/fhttp v0.7.3
 	github.com/bogdanfinn/tls-client v1.18.1
 	github.com/gen2brain/beeep v0.12.0
+	github.com/mattn/go-sqlite3 v1.14.40
 	github.com/sergeymakinen/go-ico v1.0.0-beta.0
 )
 
