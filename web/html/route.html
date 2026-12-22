@@ -1,0 +1,34 @@
+{{define "content"}}
+<div class="page-head">
+  <div>
+    <h1>Default route</h1>
+    <p class="lead">Used for URLs without their own route.</p>
+  </div>
+</div>
+
+<form method="post" action="/route/default">
+  <div class="fields fields-route">
+    <div class="field">
+      <span class="field-label">System</span>
+      <label class="check"><input type="checkbox" name="system" value="1" {{if .DefaultRoute.System}}checked{{end}}> Notify</label>
+    </div>
+    <div class="field">
+      <label for="default-script">Filter</label>
+      <select id="default-script" name="script">
+        <option value="">None</option>
+        {{range .Scripts}}<option value="{{.}}" {{if eq $.DefaultRoute.Script .}}selected{{end}}>{{.}}</option>{{end}}
+        <option value="__new_filter__">New filter</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="default-email">Email recipients</label>
+      <input id="default-email" type="text" name="email" value="{{.DefaultRoute.Email}}" placeholder="a@example.com, b@example.com">
+    </div>
+    <div class="field">
+      <label for="default-telegram">Telegram chats</label>
+      <input id="default-telegram" type="text" name="telegram" value="{{.DefaultRoute.Telegram}}" placeholder="123456789, @channel">
+    </div>
+  </div>
+  <div class="actions-line"><button class="btn btn-primary" type="submit">Save default route</button></div>
+</form>
+{{end}}

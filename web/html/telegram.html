@@ -1,0 +1,18 @@
+{{define "content"}}
+<div class="page-head">
+  <div>
+    <h1>Telegram</h1>
+    <p class="lead">Bot token used to send messages. Chat IDs are set per page or on the default route.</p>
+  </div>
+  <span class="state">{{if .TelegramTokenSet}}configured{{else}}not configured{{end}}</span>
+</div>
+
+<form method="post" action="/telegram">
+  <div class="field password-field">
+    <label for="telegram-token">Bot token <span class="keep">— {{if .TelegramTokenSet}}saved{{else}}not set{{end}}</span></label>
+    <input id="telegram-token" type="password" name="token" placeholder="Leave blank to keep current" autocomplete="new-password">
+    <label class="check"><input type="checkbox" name="clear_token" value="1"> Clear saved token</label>
+  </div>
+  <div class="actions-line"><button class="btn btn-primary" type="submit">Save Telegram settings</button></div>
+</form>
+{{end}}

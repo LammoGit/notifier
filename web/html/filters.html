@@ -1,0 +1,40 @@
+{{define "content"}}
+<div class="page-head">
+  <div>
+    <h1>Filters</h1>
+    <p class="lead">A filter runs after a page hash changes. It defines <code>shouldNotify(input)</code>, where <code>input</code> contains <code>url</code>, <code>title</code>, <code>alg</code>, <code>previousHash</code>, <code>hash</code>, <code>previousBody</code> and <code>currentBody</code>. Return <code>true</code> for the regular message, <code>false</code> to ignore the change, a string for a custom message, or an array of strings for several messages. Filter errors fall back to notifying.</p>
+  </div>
+  <span class="count">scripts/</span>
+</div>
+
+{{if .Filters}}
+<table>
+  <thead>
+    <tr><th>Name</th><th>Used by</th><th>Size</th><th>Updated</th><th></th></tr>
+  </thead>
+  <tbody>
+  {{range .Filters}}
+    <tr>
+      <td><a href="/filters/edit?name={{.Name}}"><code>{{.Name}}</code></a></td>
+      <td>{{.UsedBy}} route{{if ne .UsedBy 1}}s{{end}}</td>
+      <td>{{.Size}}</td>
+      <td>{{.Modified}}</td>
+      <td>
+        <span class="filter-actions">
+          <a class="btn btn-small" href="/filters/edit?name={{.Name}}">Edit code</a>
+          <form class="inline-form" method="post" action="/filters/delete">
+            <input type="hidden" name="name" value="{{.Name}}">
+            <button class="btn btn-small btn-danger" type="submit" onclick="return confirm('Delete this filter? Routes using it will be cleared.')">Delete</button>
+          </form>
+        </span>
+      </td>
+    </tr>
+  {{end}}
+  </tbody>
+</table>
+{{else}}
+<p class="empty">No filters yet.</p>
+{{end}}
+
+<div class="actions-line"><a class="btn btn-primary" href="/filters/new">New filter</a></div>
+{{end}}

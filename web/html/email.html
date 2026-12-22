@@ -1,0 +1,36 @@
+{{define "content"}}
+<div class="page-head">
+  <div>
+    <h1>Email</h1>
+    <p class="lead">SMTP server used for email notifications.</p>
+  </div>
+  <span class="state">{{if .Email.Host}}configured{{else}}not configured{{end}}</span>
+</div>
+
+<form method="post" action="/email">
+  <div class="fields fields-contact">
+    <div class="field">
+      <label for="email-host">SMTP host</label>
+      <input id="email-host" type="text" name="host" value="{{.Email.Host}}" placeholder="smtp.example.com">
+    </div>
+    <div class="field">
+      <label for="email-port">Port</label>
+      <input id="email-port" type="number" name="port" value="{{.Email.Port}}" min="0" max="65535" placeholder="587">
+    </div>
+    <div class="field">
+      <label for="email-username">Username</label>
+      <input id="email-username" type="text" name="username" value="{{.Email.Username}}" autocomplete="off">
+    </div>
+    <div class="field">
+      <label for="email-from">From address</label>
+      <input id="email-from" type="text" name="from" value="{{.Email.From}}" placeholder="notifier@example.com">
+    </div>
+  </div>
+  <div class="field password-field" style="margin-top: 14px;">
+    <label for="email-password">Password <span class="keep">— {{if .EmailPasswordSet}}saved{{else}}not set{{end}}</span></label>
+    <input id="email-password" type="password" name="password" placeholder="Leave blank to keep current" autocomplete="new-password">
+    <label class="check"><input type="checkbox" name="clear_password" value="1"> Clear saved password</label>
+  </div>
+  <div class="actions-line"><button class="btn btn-primary" type="submit">Save email settings</button></div>
+</form>
+{{end}}

@@ -1,0 +1,34 @@
+{{define "content"}}
+<div class="page-head">
+  <div>
+    <h1>Settings</h1>
+    <p class="lead">Intervals and fetch limits. Changes apply to the running checker immediately.</p>
+  </div>
+</div>
+
+<form method="post" action="/settings">
+  <div class="fields fields-settings">
+    <div class="field">
+      <label for="check-interval">Check interval (seconds)</label>
+      <input id="check-interval" type="number" name="check_interval_seconds" value="{{.Settings.CheckIntervalSeconds}}" min="1" max="86400" required>
+      <div class="field-hint">Delay between full check cycles.</div>
+    </div>
+    <div class="field">
+      <label for="host-delay">Host request delay (seconds)</label>
+      <input id="host-delay" type="number" name="host_request_delay_seconds" value="{{.Settings.HostRequestDelaySeconds}}" min="1" max="3600" required>
+      <div class="field-hint">Pause between requests to the same host.</div>
+    </div>
+    <div class="field">
+      <label for="max-concurrent">Max concurrent checks</label>
+      <input id="max-concurrent" type="number" name="max_concurrent_checks" value="{{.Settings.MaxConcurrentChecks}}" min="1" max="100" required>
+      <div class="field-hint">Parallel page fetches at once.</div>
+    </div>
+    <div class="field">
+      <label for="fetch-attempts">Fetch attempts</label>
+      <input id="fetch-attempts" type="number" name="fetch_attempts" value="{{.Settings.FetchAttempts}}" min="1" max="10" required>
+      <div class="field-hint">Tries per fetch before giving up.</div>
+    </div>
+  </div>
+  <div class="actions-line"><button class="btn btn-primary" type="submit">Save settings</button></div>
+</form>
+{{end}}

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{if .Title}}{{.Title}} · {{end}}notifier</title>
+<link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a class="brand" href="/pages">notifier</a>
+    <span class="status">{{.PendingCount}} pending</span>
+  </div>
+  <nav class="wrap nav" aria-label="Configuration">
+    <a href="/pages" class="{{if eq .Active "pages"}}active{{end}}">Pages</a>
+    <a href="/route" class="{{if eq .Active "route"}}active{{end}}">Default route</a>
+    <a href="/filters" class="{{if eq .Active "filters"}}active{{end}}">Filters</a>
+    <a href="/email" class="{{if eq .Active "email"}}active{{end}}">Email</a>
+    <a href="/telegram" class="{{if eq .Active "telegram"}}active{{end}}">Telegram</a>
+    <a href="/settings" class="{{if eq .Active "settings"}}active{{end}}">Settings</a>
+  </nav>
+</header>
+<main class="wrap">
+  {{if .Message}}<p class="flash" role="status">{{.Message}}</p>{{end}}
+  {{template "content" .}}
+</main>
+<footer class="wrap footer">Saved to config.json and applied without restarting.</footer>
+<script src="/static/js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,33 @@
+{{define "content"}}
+<div class="page-head">
+  <div>
+    <h1>{{if .FilterIsNew}}New filter{{else}}{{.FilterName}}{{end}}</h1>
+    <p class="lead">Filters are stored as files in <code>scripts/</code>. Rename by changing the name field; routes using the old name are updated automatically.</p>
+  </div>
+</div>
+
+<form method="post" action="/filters/save">
+  <input type="hidden" name="original" value="{{if not .FilterIsNew}}{{.FilterName}}{{end}}">
+  <div class="field password-field" style="margin-bottom: 14px;">
+    <label for="filter-name">Filter name</label>
+    <input id="filter-name" class="mono" type="text" name="name" value="{{.FilterName}}" placeholder="filter-name.js" required>
+    <div class="field-hint">The .js suffix is added if you leave it out.</div>
+  </div>
+  <div class="field">
+    <label for="filter-code">JavaScript</label>
+    <textarea id="filter-code" class="mono" name="code" spellcheck="false" required>{{.FilterCode}}</textarea>
+  </div>
+  <div class="actions-line">
+    <button class="btn btn-primary" type="submit">Save filter</button>
+    <a class="btn" href="/filters">Cancel</a>
+  </div>
+</form>
+
+{{if not .FilterIsNew}}
+<form class="delete-form" method="post" action="/filters/delete">
+  <input type="hidden" name="name" value="{{.FilterName}}">
+  <button class="btn btn-danger" type="submit" onclick="return confirm('Delete this filter? Routes using it will be cleared.')">Delete filter</button>
+  <span class="filter-meta">Used by {{.FilterUsedBy}} route{{if ne .FilterUsedBy 1}}s{{end}}. Deleting clears those references.</span>
+</form>
+{{end}}
+{{end}}

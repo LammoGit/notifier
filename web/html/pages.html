@@ -1,0 +1,124 @@
+{{define "content"}}
+<div class="page-head">
+  <div>
+    <h1>Tracked pages</h1>
+    <p class="lead">Each URL has its own hash algorithm, notification route and optional filter. A new URL is stored as a baseline on its first successful check without notifying.</p>
+  </div>
+  <span class="count">{{len .Pages}} URLs</span>
+</div>
+
+<form id="bulk-form" method="post" action="/pages/bulk">
+  <div class="bulk-bar">
+    <label class="check"><input type="checkbox" id="select-all"> Select all</label>
+    <button class="btn btn-small" type="submit" name="action" value="update">Update selected</button>
+    <button class="btn btn-small" type="submit" name="action" value="pause">Pause selected</button>
+    <button class="btn btn-small" type="submit" name="action" value="resume">Resume selected</button>
+    <button class="btn btn-small btn-danger" type="submit" name="action" value="delete" onclick="return confirm('Delete selected URLs and their pending notifications?')">Delete selected</button>
+  </div>
+</form>
+
+{{range $i, $p := .Pages}}
+<form class="row-form{{if $p.Paused}} paused-row{{end}}" method="post" action="/pages/update">
+  <input type="hidden" name="url" value="{{$p.URL}}">
+  <div class="row-title">
+    <div class="row-heading">
+      <label class="row-select"><input type="checkbox" name="urls" value="{{$p.URL}}" form="bulk-form" aria-label="Select {{$p.URL}}"></label>
+      <span class="url-view" data-url="{{$p.URL}}">
+        <a href="{{$p.URL}}" target="_blank" rel="noopener noreferrer">{{$p.URL}}</a>
+        <button class="url-edit-btn" type="button" title="Edit URL" aria-label="Edit URL">&#9998;</button>
+      </span>
+      <span class="url-editor" hidden>
+        <input class="mono" type="text" name="new_url" value="{{$p.URL}}" aria-label="URL" disabled required>
+        <button class="btn btn-small btn-primary" type="submit">Save URL</button>
+      </span>
+      <span class="page-status status-{{$p.StatusKind}}" data-url="{{$p.URL}}" data-checked="{{$p.LastChecked}}" data-paused="{{$p.Paused}}" data-updating="{{$p.Updating}}" data-error="{{$p.LastError}}"{{if $p.LastError}} title="{{$p.LastError}}"{{end}}>{{$p.Status}}</span>
+    </div>
+    <div class="row-actions">
+      <button class="btn btn-small" type="submit" formaction="/pages/check">Update</button>
+      {{if $p.Paused}}
+      <button class="btn btn-small" type="submit" formaction="/pages/bulk" name="action" value="resume">Resume</button>
+      {{else}}
+      <button class="btn btn-small" type="submit" formaction="/pages/bulk" name="action" value="pause">Pause</button>
+      {{end}}
+      <button class="btn btn-small btn-primary" type="submit">Save</button>
+      <button class="btn btn-small btn-danger" type="submit" formaction="/pages/delete" onclick="return confirm('Delete this URL and its pending notifications?')">Delete</button>
+    </div>
+  </div>
+  <div class="fields fields-page">
+    <div class="field">
+      <label for="alg-{{$i}}">Hash</label>
+      <select id="alg-{{$i}}" name="alg">
+        <option value="sha1" {{if eq $p.Alg "sha1"}}selected{{end}}>sha1</option>
+        <option value="sha256" {{if eq $p.Alg "sha256"}}selected{{end}}>sha256</option>
+        <option value="md5" {{if eq $p.Alg "md5"}}selected{{end}}>md5</option>
+      </select>
+    </div>
+    <div class="field">
+      <span class="field-label">System</span>
+      <label class="check"><input type="checkbox" name="system" value="1" {{if $p.System}}checked{{end}}> Notify</label>
+    </div>
+    <div class="field">
+      <label for="script-{{$i}}">Filter</label>
+      <select id="script-{{$i}}" name="script">
+        <option value="">None</option>
+        {{range $.Scripts}}<option value="{{.}}" {{if eq $p.Script .}}selected{{end}}>{{.}}</option>{{end}}
+        <option value="__new_filter__">New filter</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="email-{{$i}}">Email recipients</label>
+      <input id="email-{{$i}}" type="text" name="email" value="{{$p.Email}}" placeholder="a@example.com, b@example.com">
+    </div>
+    <div class="field">
+      <label for="telegram-{{$i}}">Telegram chats</label>
+      <input id="telegram-{{$i}}" type="text" name="telegram" value="{{$p.Telegram}}" placeholder="123456789, @channel">
+    </div>
+  </div>
+</form>
+{{else}}
+<p class="empty">No tracked URLs yet.</p>
+{{end}}
+
+<section class="section">
+  <h2>Add URL</h2>
+  <form method="post" action="/pages/add">
+    <div class="fields fields-add">
+      <div class="field">
+        <label for="new-url">URL</label>
+        <input id="new-url" type="text" name="url" placeholder="https://example.com/blog" required>
+      </div>
+      <div class="field">
+        <label for="new-alg">Hash</label>
+        <select id="new-alg" name="alg">
+          <option value="sha1">sha1</option>
+          <option value="sha256">sha256</option>
+          <option value="md5">md5</option>
+        </select>
+      </div>
+      <div class="field">
+        <span class="field-label">System</span>
+        <label class="check"><input type="checkbox" name="system" value="1" checked> Notify</label>
+      </div>
+    </div>
+    <div class="fields fields-add-route" style="margin-top: 12px; margin-bottom: 14px;">
+      <div class="field">
+        <label for="new-script">Filter</label>
+        <select id="new-script" name="script">
+          <option value="">None</option>
+          {{range .Scripts}}<option value="{{.}}">{{.}}</option>{{end}}
+          <option value="__new_filter__">New filter</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="new-email">Email recipients</label>
+        <input id="new-email" type="text" name="email" placeholder="Comma-separated addresses">
+      </div>
+      <div class="field">
+        <label for="new-telegram">Telegram chats</label>
+        <input id="new-telegram" type="text" name="telegram" placeholder="Comma-separated chat IDs or @channels">
+      </div>
+    </div>
+    <div class="actions-line"><button class="btn btn-primary" type="submit">Add URL</button></div>
+  </form>
+</section>
+{{end}}
