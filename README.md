@@ -155,6 +155,14 @@ There is no stable "stable change" delay: a notification fires on the first chec
 
 The `Dockerfile` builds a Debian slim image with a non-root user, `/data` as the working directory and volume, and `scripts/` pre-copied to `/data/scripts/`. It expects `config.json` at `/data/config.json` (mount it) and runs with `-web 0.0.0.0:8080` by default.
 
+The included `compose.yaml` builds and runs the notifier with a named volume for `/data` (so `config.json`, `notifier.db`, and `/data/scripts` persist) and publishes the web UI on localhost:
+
+```bash
+docker compose up -d --build
+```
+
+Then open `http://127.0.0.1:8080` to configure it. Or run the image manually:
+
 ```bash
 docker build -t notifier .
 docker run --rm \

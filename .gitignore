@@ -8,6 +8,7 @@
 !README.md
 !Dockerfile
 !.dockerignore
+!compose.yaml
 !cmd/
 !internal/
 !web/

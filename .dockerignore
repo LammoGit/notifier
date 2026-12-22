@@ -1,0 +1,8 @@
+.git
+notifier
+notifier.db
+notifier.db-*
+config.json
+pages.csv
+pending.json
+*_test.go
