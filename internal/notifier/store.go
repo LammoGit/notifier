@@ -1,18 +1,10 @@
 package notifier
 
 import (
-	"bytes"
 	"database/sql"
-	"encoding/base64"
-	"encoding/csv"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"os"
 	"time"
-
-	u "net/url"
 
 	_ "github.com/mattn/go-sqlite3"
 )
@@ -29,11 +21,7 @@ func openStore(path string) (*store, error) {
 		db.Close()
 		return nil, err
 	}
-	if err := s.importLegacyPages(legacyPagesFile); err != nil {
-		db.Close()
-		return nil, err
-	}
-	if err := s.importLegacyPending(legacyPendingFile); err != nil {
+	if err := s.seedExampleFilter(); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -59,6 +47,19 @@ func (s *store) init() error {
 			target TEXT NOT NULL DEFAULT '',
 			message TEXT NOT NULL,
 			icon BLOB
+		)`,
+		`CREATE TABLE IF NOT EXISTS config (
+			id INTEGER PRIMARY KEY CHECK (id = 1),
+			data TEXT NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS scripts (
+			name TEXT PRIMARY KEY,
+			source TEXT NOT NULL,
+			modified INTEGER NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS meta (
+			key TEXT PRIMARY KEY,
+			value TEXT NOT NULL
 		)`,
 	}
 	for _, stmt := range stmts {
@@ -379,131 +380,4 @@ func (s *store) forURL(pageURL string) ([]PendingNotification, error) {
 		return nil, err
 	}
 	return items, nil
-}
-
-func (s *store) importLegacyPages(path string) error {
-	file, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("open %s: %w", path, err)
-	}
-	defer file.Close()
-
-	type legacyPage struct {
-		url  string
-		alg  string
-		hash []byte
-	}
-	var pages []legacyPage
-	index := make(map[string]int)
-
-	r := csv.NewReader(file)
-	for line := 1; ; line++ {
-		field, err := r.Read()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return fmt.Errorf("read %s line %d: %w", path, line, err)
-		}
-		if len(field) != 3 {
-			return fmt.Errorf("%s line %d: expected 3 fields (URL, algorithm, base64 hash)", path, line)
-		}
-
-		parsedURL, err := u.ParseRequestURI(field[0])
-		if err != nil {
-			return fmt.Errorf("%s line %d: invalid URL: %w", path, line, err)
-		}
-
-		var pageHash []byte
-		if field[2] != "" {
-			pageHash, err = base64.RawStdEncoding.DecodeString(field[2])
-			if err != nil {
-				return fmt.Errorf("%s line %d: invalid base64 hash: %w", path, line, err)
-			}
-		}
-
-		page := legacyPage{url: parsedURL.String(), alg: field[1], hash: pageHash}
-		if i, ok := index[page.url]; ok {
-			pages[i] = page
-		} else {
-			index[page.url] = len(pages)
-			pages = append(pages, page)
-		}
-	}
-	if len(pages) == 0 {
-		return nil
-	}
-
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	inserted := 0
-	for _, page := range pages {
-		res, err := tx.Exec(
-			`INSERT OR IGNORE INTO pages (url, alg, hash) VALUES (?, ?, ?)`,
-			page.url, page.alg, page.hash,
-		)
-		if err != nil {
-			return err
-		}
-		if n, err := res.RowsAffected(); err == nil {
-			inserted += int(n)
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	if err := os.Remove(path); err != nil {
-		fmt.Printf("Warning: could not remove migrated %s: %v\n", path, err)
-	}
-	fmt.Printf("Migrated %d new pages from %s to %s\n", inserted, path, databaseFile)
-	return nil
-}
-
-func (s *store) importLegacyPending(path string) error {
-	data, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("read %s: %w", path, err)
-	}
-	if len(bytes.TrimSpace(data)) == 0 {
-		return nil
-	}
-
-	var items []PendingNotification
-	if err := json.Unmarshal(data, &items); err != nil {
-		return fmt.Errorf("parse %s: %w", path, err)
-	}
-	if len(items) == 0 {
-		return nil
-	}
-
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	for _, item := range items {
-		if _, err := tx.Exec(
-			`INSERT INTO pending (url, channel, target, message, icon) VALUES (?, ?, ?, ?, ?)`,
-			item.URL, item.Channel, item.Target, item.Message, item.Icon,
-		); err != nil {
-			return err
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	if err := os.Remove(path); err != nil {
-		fmt.Printf("Warning: could not remove migrated %s: %v\n", path, err)
-	}
-	fmt.Printf("Migrated %d pending notifications from %s to %s\n", len(items), path, databaseFile)
-	return nil
 }

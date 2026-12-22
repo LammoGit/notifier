@@ -1,12 +1,12 @@
 package notifier
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strconv"
 	"sync"
 )
@@ -15,15 +15,15 @@ type configManager struct {
 	mu      sync.RWMutex
 	writeMu sync.Mutex
 	cfg     Config
-	path    string
+	state   *store
 }
 
-func newConfigManager(cfg Config, path string) *configManager {
+func newConfigManager(cfg Config, state *store) *configManager {
 	cfg.Settings = cfg.Settings.normalized()
 	if cfg.Routes == nil {
 		cfg.Routes = make(map[string]Route)
 	}
-	return &configManager{cfg: cfg, path: path}
+	return &configManager{cfg: cfg, state: state}
 }
 
 func (m *configManager) get() Config {
@@ -44,7 +44,7 @@ func (m *configManager) update(fn func(*Config) error) error {
 	if cfg.Routes == nil {
 		cfg.Routes = make(map[string]Route)
 	}
-	if err := saveConfigFile(m.path, cfg); err != nil {
+	if err := m.state.saveConfig(cfg); err != nil {
 		return err
 	}
 
@@ -74,39 +74,39 @@ func cloneRoute(route Route) Route {
 	return clone
 }
 
-func saveConfigFile(path string, cfg Config) error {
-	data, err := json.MarshalIndent(cfg, "", "  ")
+func (s *store) loadStoredConfig() (Config, bool, error) {
+	var data string
+	err := s.db.QueryRow(`SELECT data FROM config WHERE id = 1`).Scan(&data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Config{}, false, nil
+	}
 	if err != nil {
-		return err
+		return Config{}, false, err
 	}
-	data = append(data, '\n')
-
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".config-*.tmp")
-	if err != nil {
-		return err
+	var cfg Config
+	if err := json.Unmarshal([]byte(data), &cfg); err != nil {
+		return Config{}, false, fmt.Errorf("parse stored config: %w", err)
 	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return err
+	if cfg.Routes == nil {
+		cfg.Routes = make(map[string]Route)
 	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmpName, path)
+	cfg.Settings = cfg.Settings.normalized()
+	return cfg, true, nil
 }
 
-func loadConfig() (Config, string, string, error) {
-	var cfg Config
+func (s *store) saveConfig(cfg Config) error {
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(
+		`INSERT INTO config (id, data) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data`,
+		string(data),
+	)
+	return err
+}
 
-	configPath := flag.String("config", "config.json", "path to JSON config file")
+func loadConfig(state *store) (Config, string, error) {
 	webAddr := flag.String("web", "127.0.0.1:8080", "address for configuration web UI (empty to disable)")
 	emailHost := flag.String("email-host", "", "SMTP server host")
 	emailPort := flag.Int("email-port", 0, "SMTP server port")
@@ -116,26 +116,15 @@ func loadConfig() (Config, string, string, error) {
 	telegramToken := flag.String("telegram-token", "", "Telegram bot token")
 	flag.Parse()
 
-	configExplicit := false
-	flag.Visit(func(f *flag.Flag) {
-		if f.Name == "config" {
-			configExplicit = true
-		}
-	})
-
-	data, err := os.ReadFile(*configPath)
-	if err == nil {
-		if err := json.Unmarshal(data, &cfg); err != nil {
-			return cfg, *configPath, *webAddr, fmt.Errorf("parse %s: %w", *configPath, err)
-		}
-		fmt.Printf("Loaded config from %s\n", *configPath)
-	} else if configExplicit || !errors.Is(err, os.ErrNotExist) {
-		return cfg, *configPath, *webAddr, fmt.Errorf("read %s: %w", *configPath, err)
-	} else {
-		fmt.Printf("Config file %s not found; using environment variables and flags\n", *configPath)
+	cfg, ok, err := state.loadStoredConfig()
+	if err != nil {
+		return Config{}, *webAddr, err
 	}
-	if cfg.Routes == nil {
-		cfg.Routes = make(map[string]Route)
+	if ok {
+		fmt.Printf("Loaded config from %s\n", databaseFile)
+	} else {
+		cfg = Config{Routes: make(map[string]Route)}
+		fmt.Printf("No config stored in %s yet; using environment variables and flags\n", databaseFile)
 	}
 
 	cfg.Email.Host = envOr("NOTIFIER_EMAIL_HOST", cfg.Email.Host)
@@ -145,7 +134,7 @@ func loadConfig() (Config, string, string, error) {
 	if v := os.Getenv("NOTIFIER_EMAIL_PORT"); v != "" {
 		port, err := strconv.Atoi(v)
 		if err != nil {
-			return cfg, *configPath, *webAddr, fmt.Errorf("invalid NOTIFIER_EMAIL_PORT: %w", err)
+			return Config{}, *webAddr, fmt.Errorf("invalid NOTIFIER_EMAIL_PORT: %w", err)
 		}
 		cfg.Email.Port = port
 	}
@@ -173,7 +162,7 @@ func loadConfig() (Config, string, string, error) {
 
 	fmt.Printf("Email configured: %t, Telegram configured: %t, routes: %d\n", cfg.Email.Host != "", cfg.Telegram.Token != "", len(cfg.Routes))
 
-	return cfg, *configPath, *webAddr, nil
+	return cfg, *webAddr, nil
 }
 
 func envOr(key, fallback string) string {
@@ -183,7 +172,7 @@ func envOr(key, fallback string) string {
 	return fallback
 }
 
-func reportConfigIssues(cfg *Config, pages []PageTarget) {
+func reportConfigIssues(cfg *Config, pages []PageTarget, state *store) {
 	for routeURL, route := range cfg.Routes {
 		if len(route.Email) > 0 && cfg.Email.Host == "" {
 			fmt.Printf("Warning: route %s has email recipients, but email is not configured\n", routeURL)
@@ -192,7 +181,7 @@ func reportConfigIssues(cfg *Config, pages []PageTarget) {
 			fmt.Printf("Warning: route %s has Telegram chats, but Telegram is not configured\n", routeURL)
 		}
 		if route.Script != "" {
-			if err := scriptExists(route.Script); err != nil {
+			if err := state.scriptExists(route.Script); err != nil {
 				fmt.Printf("Warning: route %s script: %v\n", routeURL, err)
 			}
 		}

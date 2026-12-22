@@ -136,7 +136,7 @@ func (s *webServer) handlePages(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	view.Scripts = availableScripts(cfg)
+	view.Scripts = availableScripts(s.state, cfg)
 	for _, page := range pages {
 		route := effectiveRoute(cfg, page.URL)
 		rv := routeToView(route)
@@ -169,7 +169,7 @@ func (s *webServer) handleAddPage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	route, err := routeFromForm(r)
+	route, err := routeFromForm(s.state, r)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -215,7 +215,7 @@ func (s *webServer) handleUpdatePage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	route, err := routeFromForm(r)
+	route, err := routeFromForm(s.state, r)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -399,7 +399,7 @@ func (s *webServer) handleRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg := s.cfg.get()
-	view.Scripts = availableScripts(cfg)
+	view.Scripts = availableScripts(s.state, cfg)
 	view.DefaultRoute = routeToView(cfg.Routes["*"])
 	renderPage(w, "route", view)
 }
@@ -408,7 +408,7 @@ func (s *webServer) handleDefaultRoute(w http.ResponseWriter, r *http.Request) {
 	if !requirePost(w, r) {
 		return
 	}
-	route, err := routeFromForm(r)
+	route, err := routeFromForm(s.state, r)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -433,7 +433,7 @@ func (s *webServer) handleFilters(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	infos, err := listScriptInfo()
+	infos, err := s.state.listScriptInfo()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -476,7 +476,7 @@ func (s *webServer) handleFilterEdit(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	source, err := readScript(name)
+	source, err := s.state.readScript(name)
 	if err != nil {
 		if os.IsNotExist(err) {
 			http.NotFound(w, r)
@@ -513,7 +513,7 @@ func (s *webServer) handleFilterSave(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if original == "" {
-		if err := createScript(name, code); err != nil {
+		if err := s.state.createScript(name, code); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
@@ -525,7 +525,7 @@ func (s *webServer) handleFilterSave(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if _, err := readScript(original); err != nil {
+	if _, err := s.state.readScript(original); err != nil {
 		if os.IsNotExist(err) {
 			http.NotFound(w, r)
 			return
@@ -534,11 +534,11 @@ func (s *webServer) handleFilterSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if original != name {
-		if err := scriptExists(name); err == nil {
+		if err := s.state.scriptExists(name); err == nil {
 			http.Error(w, fmt.Sprintf("filter %q already exists", name), http.StatusBadRequest)
 			return
 		}
-		if err := writeScriptFile(name, code); err != nil {
+		if err := s.state.saveScript(name, code); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -551,16 +551,16 @@ func (s *webServer) handleFilterSave(w http.ResponseWriter, r *http.Request) {
 			}
 			return nil
 		}); err != nil {
-			if removeErr := removeScript(name); removeErr != nil {
+			if removeErr := s.state.removeScript(name); removeErr != nil {
 				log.Printf("rollback filter %s: %v", name, removeErr)
 			}
 			http.Error(w, "save config: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
-		if err := removeScript(original); err != nil {
+		if err := s.state.removeScript(original); err != nil {
 			log.Printf("remove renamed filter %s: %v", original, err)
 		}
-	} else if err := writeScriptFile(name, code); err != nil {
+	} else if err := s.state.saveScript(name, code); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -576,7 +576,7 @@ func (s *webServer) handleFilterDelete(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if err := scriptExists(name); err != nil {
+	if err := s.state.scriptExists(name); err != nil {
 		http.NotFound(w, r)
 		return
 	}
@@ -592,7 +592,7 @@ func (s *webServer) handleFilterDelete(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "save config: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	if err := removeScript(name); err != nil {
+	if err := s.state.removeScript(name); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -794,9 +794,9 @@ func parseIntField(r *http.Request, name, label string, min, max int) (int, erro
 	return value, nil
 }
 
-func routeFromForm(r *http.Request) (Route, error) {
+func routeFromForm(state *store, r *http.Request) (Route, error) {
 	script := strings.TrimSpace(r.FormValue("script"))
-	if err := scriptExists(script); err != nil {
+	if err := state.scriptExists(script); err != nil {
 		return Route{}, err
 	}
 	system := r.FormValue("system") != ""

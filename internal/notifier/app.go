@@ -16,16 +16,16 @@ import (
 )
 
 func Run() {
-	cfg, configPath, webAddr, err := loadConfig()
-	if err != nil {
-		log.Fatal(err)
-	}
-
 	state, err := openStore(databaseFile)
 	if err != nil {
 		log.Fatal(err)
 	}
 	defer state.close()
+
+	cfg, webAddr, err := loadConfig(state)
+	if err != nil {
+		log.Fatal(err)
+	}
 
 	pendingCount, err := state.pendingCount()
 	if err != nil {
@@ -40,9 +40,9 @@ func Run() {
 		fmt.Println("No pages configured in notifier.db")
 	}
 
-	reportConfigIssues(&cfg, pages)
+	reportConfigIssues(&cfg, pages, state)
 
-	cfgMgr := newConfigManager(cfg, configPath)
+	cfgMgr := newConfigManager(cfg, state)
 	ctrl := newCheckController()
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

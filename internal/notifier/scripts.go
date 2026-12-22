@@ -1,6 +1,7 @@
 package notifier
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"log"
@@ -14,9 +15,9 @@ import (
 )
 
 const (
-	scriptsDir    = "scripts"
-	scriptTimeout = 2 * time.Second
-	maxScriptSize = 256 << 10
+	scriptTimeout        = 2 * time.Second
+	maxScriptSize        = 256 << 10
+	exampleFilterMetaKey = "example_filter_seeded"
 )
 
 func validateScriptName(name string) error {
@@ -53,73 +54,47 @@ func normalizeScriptName(raw string) (string, error) {
 	return name, nil
 }
 
-func scriptExists(name string) error {
+func (s *store) scriptExists(name string) error {
 	if err := validateScriptName(name); err != nil {
 		return err
 	}
 	if name == "" {
 		return nil
 	}
-	info, err := os.Stat(filepath.Join(scriptsDir, name))
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("filter %q not found in %s/", name, scriptsDir)
-		}
-		return err
+	var one int
+	err := s.db.QueryRow(`SELECT 1 FROM scripts WHERE name = ?`, name).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("filter %q not found in %s", name, databaseFile)
 	}
-	if info.IsDir() {
-		return fmt.Errorf("filter %q is a directory", name)
-	}
-	return nil
+	return err
 }
 
-func listScripts() []string {
-	infos, err := listScriptInfo()
+func (s *store) scriptNames() ([]string, error) {
+	rows, err := s.db.Query(`SELECT name FROM scripts ORDER BY name`)
 	if err != nil {
-		log.Printf("read filters directory: %v", err)
-		return nil
-	}
-	names := make([]string, 0, len(infos))
-	for _, info := range infos {
-		names = append(names, info.Name)
-	}
-	return names
-}
-
-type scriptInfo struct {
-	Name    string
-	Size    int64
-	ModTime time.Time
-}
-
-func listScriptInfo() ([]scriptInfo, error) {
-	entries, err := os.ReadDir(scriptsDir)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
 		return nil, err
 	}
-	var infos []scriptInfo
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(strings.ToLower(name), ".js") {
-			continue
-		}
-		info, err := entry.Info()
-		if err != nil {
+	defer rows.Close()
+
+	var names []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
 			return nil, err
 		}
-		infos = append(infos, scriptInfo{Name: name, Size: info.Size(), ModTime: info.ModTime()})
+		names = append(names, name)
 	}
-	sort.Slice(infos, func(i, j int) bool { return infos[i].Name < infos[j].Name })
-	return infos, nil
+	return names, rows.Err()
 }
 
-func availableScripts(cfg Config) []string {
+func availableScripts(state *store, cfg Config) []string {
 	seen := make(map[string]bool)
 	var names []string
-	for _, name := range listScripts() {
+	stored, err := state.scriptNames()
+	if err != nil {
+		log.Printf("read filters: %v", err)
+	}
+	for _, name := range stored {
 		seen[name] = true
 		names = append(names, name)
 	}
@@ -134,11 +109,48 @@ func availableScripts(cfg Config) []string {
 	return names
 }
 
-func readScript(name string) ([]byte, error) {
+type scriptInfo struct {
+	Name    string
+	Size    int64
+	ModTime time.Time
+}
+
+func (s *store) listScriptInfo() ([]scriptInfo, error) {
+	rows, err := s.db.Query(`SELECT name, source, modified FROM scripts ORDER BY name`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var infos []scriptInfo
+	for rows.Next() {
+		var name, source string
+		var modified int64
+		if err := rows.Scan(&name, &source, &modified); err != nil {
+			return nil, err
+		}
+		infos = append(infos, scriptInfo{
+			Name:    name,
+			Size:    int64(len(source)),
+			ModTime: time.Unix(modified, 0),
+		})
+	}
+	return infos, rows.Err()
+}
+
+func (s *store) readScript(name string) ([]byte, error) {
 	if err := checkScriptFileName(name); err != nil {
 		return nil, err
 	}
-	return os.ReadFile(filepath.Join(scriptsDir, name))
+	var source string
+	err := s.db.QueryRow(`SELECT source FROM scripts WHERE name = ?`, name).Scan(&source)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("filter %q not found: %w", name, os.ErrNotExist)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return []byte(source), nil
 }
 
 func validateScriptSource(name string, source []byte) error {
@@ -149,59 +161,88 @@ func validateScriptSource(name string, source []byte) error {
 	return err
 }
 
-func writeScriptFile(name string, source []byte) error {
+func (s *store) saveScript(name string, source []byte) error {
 	if err := checkScriptFileName(name); err != nil {
 		return err
 	}
 	if err := validateScriptSource(name, source); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(scriptsDir, 0o755); err != nil {
+	_, err := s.db.Exec(
+		`INSERT INTO scripts (name, source, modified) VALUES (?, ?, ?) ON CONFLICT(name) DO UPDATE SET source = excluded.source, modified = excluded.modified`,
+		name, string(source), time.Now().Unix(),
+	)
+	return err
+}
+
+func (s *store) createScript(name string, source []byte) error {
+	if err := checkScriptFileName(name); err != nil {
 		return err
 	}
+	var one int
+	err := s.db.QueryRow(`SELECT 1 FROM scripts WHERE name = ?`, name).Scan(&one)
+	if err == nil {
+		return fmt.Errorf("filter %q already exists", name)
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	return s.saveScript(name, source)
+}
 
-	tmp, err := os.CreateTemp(scriptsDir, ".filter-*.tmp")
+func (s *store) removeScript(name string) error {
+	if err := checkScriptFileName(name); err != nil {
+		return err
+	}
+	res, err := s.db.Exec(`DELETE FROM scripts WHERE name = ?`, name)
 	if err != nil {
 		return err
 	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-
-	if _, err := tmp.Write(source); err != nil {
-		tmp.Close()
+	affected, err := res.RowsAffected()
+	if err != nil {
 		return err
 	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return err
+	if affected == 0 {
+		return fmt.Errorf("filter %q not found", name)
 	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmpName, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmpName, filepath.Join(scriptsDir, name))
+	return nil
 }
 
-func createScript(name string, source []byte) error {
-	if err := checkScriptFileName(name); err != nil {
+func (s *store) seedExampleFilter() error {
+	var done string
+	err := s.db.QueryRow(`SELECT value FROM meta WHERE key = ?`, exampleFilterMetaKey).Scan(&done)
+	if err == nil && done == "1" {
+		return nil
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if err := scriptExists(name); err == nil {
-		return fmt.Errorf("filter %q already exists", name)
-	}
-	return writeScriptFile(name, source)
-}
 
-func removeScript(name string) error {
-	if err := checkScriptFileName(name); err != nil {
+	tx, err := s.db.Begin()
+	if err != nil {
 		return err
 	}
-	if err := scriptExists(name); err != nil {
+	defer tx.Rollback()
+
+	var count int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM scripts`).Scan(&count); err != nil {
 		return err
 	}
-	return os.Remove(filepath.Join(scriptsDir, name))
+	if count == 0 {
+		if _, err := tx.Exec(
+			`INSERT INTO scripts (name, source, modified) VALUES ('example.js', ?, ?)`,
+			starterFilter(), time.Now().Unix(),
+		); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(
+		`INSERT INTO meta (key, value) VALUES (?, '1') ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+		exampleFilterMetaKey,
+	); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 type notificationDecision struct {
@@ -220,11 +261,11 @@ func (d notificationDecision) notificationMessages(defaultMessage string) []stri
 	return []string{defaultMessage}
 }
 
-// runNotificationScript runs scripts/<name> and calls shouldNotify(input).
+// runNotificationScript runs the stored filter and calls shouldNotify(input).
 // Scripts with the older two-argument signature are also supported and receive
 // (previousBody, currentBody, input).
-func runNotificationScript(name string, input map[string]any, previousBody, currentBody []byte) (decision notificationDecision, err error) {
-	source, err := readScript(name)
+func runNotificationScript(state *store, name string, input map[string]any, previousBody, currentBody []byte) (decision notificationDecision, err error) {
+	source, err := state.readScript(name)
 	if err != nil {
 		return decision, err
 	}

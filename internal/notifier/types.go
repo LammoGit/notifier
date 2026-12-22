@@ -11,9 +11,7 @@ var (
 )
 
 const (
-	databaseFile      = "notifier.db"
-	legacyPagesFile   = "pages.csv"
-	legacyPendingFile = "pending.json"
+	databaseFile = "notifier.db"
 
 	defaultCheckIntervalSeconds    = 60
 	defaultHostRequestDelaySeconds = 5

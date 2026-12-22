@@ -313,7 +313,7 @@ func checkPage(ctx context.Context, client tls_client.HttpClient, cfg *Config, s
 				"previousBody": string(target.Body),
 				"currentBody":  string(bodyBytes),
 			}
-			decision, err = runNotificationScript(route.Script, input, target.Body, bodyBytes)
+			decision, err = runNotificationScript(state, route.Script, input, target.Body, bodyBytes)
 			if err != nil {
 				fmt.Printf("Error running script %s for %s: %v (notifying anyway)\n", route.Script, target.URL, err)
 				decision = notificationDecision{Notify: true}
@@ -426,4 +426,4 @@ func printContentDiff(pageURL string, oldLines, newLines []string) {
 	}
 }
 
-// loadConfig loads config.json, then applies environment and flag overrides
+// loadConfig loads stored config, then applies environment and flag overrides
