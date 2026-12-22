@@ -6,4 +6,11 @@
 !go.sum
 !LICENSE
 !README.md
-!*.go
+!Dockerfile
+!.dockerignore
+!cmd/
+!internal/
+!web/
+!cmd/**
+!internal/**
+!web/**
