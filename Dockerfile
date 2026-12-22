@@ -17,10 +17,9 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 notifier \
     && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /data --shell /usr/sbin/nologin notifier \
-    && install -d -o notifier -g notifier /data /data/scripts
+    && install -d -o notifier -g notifier /data
 
 COPY --from=build /out/notifier /usr/local/bin/notifier
-COPY --chown=notifier:notifier scripts/ /data/scripts/
 
 USER notifier
 WORKDIR /data
