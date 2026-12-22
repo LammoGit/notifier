@@ -13,7 +13,8 @@
     "https://go.dev/blog/": {
       "system": true,
       "email": ["you@example.com"],
-      "telegram": ["123456789"]
+      "telegram": ["123456789"],
+      "script": "example.js"
     },
     "https://github.blog/": {
       "system": false,
@@ -22,5 +23,11 @@
     "*": {
       "system": true
     }
+  },
+  "settings": {
+    "check_interval_seconds": 60,
+    "host_request_delay_seconds": 5,
+    "max_concurrent_checks": 4,
+    "fetch_attempts": 3
   }
 }
