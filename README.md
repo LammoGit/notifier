@@ -21,26 +21,23 @@ go build -o notifier ./cmd/notifier
 ./notifier
 ```
 
-By default the binary reads `config.json` from the current directory, opens/creates `notifier.db` there, and serves the web UI at `http://127.0.0.1:8080`. Filters are read from and written to `scripts/` relative to the working directory.
+By default the binary opens/creates `notifier.db` in the current directory and serves the web UI at `http://127.0.0.1:8080`. All configuration, filter scripts, pages, and pending notifications live inside `notifier.db`.
 
 ### CLI flags
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `-config` | `config.json` | Path to the JSON config file |
 | `-web` | `127.0.0.1:8080` | Web UI listen address; pass `-web ""` to disable |
-| `-email-host` | | SMTP host (overrides config/env) |
-| `-email-port` | | SMTP port (overrides config/env) |
-| `-email-username` | | SMTP username (overrides config/env) |
-| `-email-password` | | SMTP password (overrides config/env) |
-| `-email-from` | | Sender address (overrides config/env) |
-| `-telegram-token` | | Telegram bot token (overrides config/env) |
-
-If the `-config` path was explicitly given and cannot be read, startup fails. If it was left at the default and the file does not exist, the process starts with empty config (environment variables and flags can still supply email/Telegram settings).
+| `-email-host` | | SMTP host (overrides env/DB) |
+| `-email-port` | | SMTP port (overrides env/DB) |
+| `-email-username` | | SMTP username (overrides env/DB) |
+| `-email-password` | | SMTP password (overrides env/DB) |
+| `-email-from` | | Sender address (overrides env/DB) |
+| `-telegram-token` | | Telegram bot token (overrides env/DB) |
 
 ### Environment variables
 
-Applied after loading `config.json` and before CLI flags:
+Applied after loading the stored config and before CLI flags:
 
 - `NOTIFIER_EMAIL_HOST`
 - `NOTIFIER_EMAIL_PORT` (integer; invalid values abort startup)
@@ -49,54 +46,18 @@ Applied after loading `config.json` and before CLI flags:
 - `NOTIFIER_EMAIL_FROM`
 - `NOTIFIER_TELEGRAM_TOKEN`
 
-Precedence for email/Telegram credentials is: CLI flag > environment variable > `config.json`. Settings and routes have no environment/flag overrides; those are handled by the config file and web UI.
+Precedence for email/Telegram credentials is: CLI flag > environment variable > stored config in `notifier.db`. Settings and routes have no environment/flag overrides; those are handled by the web UI.
 
 ## Configuration
 
-Start from `config.example.json` (or let the web UI create/update `config.json` on first save):
-
-```json
-{
-  "email": {
-    "host": "smtp.example.com",
-    "port": 587,
-    "username": "notifier@example.com",
-    "password": "app-password",
-    "from": "notifier@example.com"
-  },
-  "telegram": {
-    "token": "123456789:your-bot-token"
-  },
-  "routes": {
-    "https://go.dev/blog/": {
-      "system": true,
-      "email": ["you@example.com"],
-      "telegram": ["123456789"],
-      "script": "example.js"
-    },
-    "https://github.blog/": {
-      "system": false,
-      "telegram": ["@my_channel"]
-    },
-    "*": {
-      "system": true
-    }
-  },
-  "settings": {
-    "check_interval_seconds": 60,
-    "host_request_delay_seconds": 5,
-    "max_concurrent_checks": 4,
-    "fetch_attempts": 3
-  }
-}
-```
+Configuration is stored in the `config` table of `notifier.db` as JSON with `email`, `telegram`, `routes`, and `settings` fields:
 
 - `email`: SMTP settings. Port defaults to 587 when 0; port 465 uses implicit TLS, other ports use STARTTLS when advertised. If `from` is empty, `username` is used.
-- `telegram`: bot token only. Chat targets are set per route; use numeric chat IDs or `@channel` names. Values containing `:` are rejected as likely bot tokens.
-- `routes`: keyed by exact URL, plus `"*"` for the default route. Fields: `system` (bool), `email` (list of addresses), `telegram` (list of chat IDs/channels), `script` (filter filename in `scripts/`, optional).
-- `settings`: defaults are 60s interval, 5s delay between requests to the same host, 4 concurrent checks, and 3 fetch attempts. Values `<= 0` in the file are replaced by these defaults.
+- `telegram`: bot token only. Chat targets are set per route; use numeric chat IDs or `@channel` names. Targets containing `:` are skipped with an error as likely bot tokens.
+- `routes`: keyed by exact URL, plus `"*"` for the default route. Fields: `system` (bool), `email` (list of addresses), `telegram` (list of chat IDs/channels), `script` (filter name, optional).
+- `settings`: defaults are 60s interval, 5s delay between requests to the same host, 4 concurrent checks, and 3 fetch attempts. Values `<= 0` are replaced by these defaults.
 
-Configuration changes made through the web UI are written atomically to `config.json` (temp file + rename) and applied to the running process without a restart.
+Configuration changes made through the web UI are saved to SQLite in a transaction and applied to the running process without a restart. There is no configuration file; `notifier.db` is the only source of stored configuration.
 
 ### Web UI
 
@@ -109,7 +70,7 @@ Routes:
 | `/` | Redirects to `/pages` |
 | `/pages` | Tracked URLs: per-URL hash algorithm, route (system/email/telegram/filter), pause/resume, manual update, URL edit, delete, bulk actions, live status polling |
 | `/route` | Default route (`"*"`) |
-| `/filters` | List filter scripts in `scripts/`, create/edit/rename/delete |
+| `/filters` | List stored filter scripts, create/edit/rename/delete |
 | `/email` | SMTP settings; saved password is never shown, and can be kept, replaced, or cleared |
 | `/telegram` | Telegram bot token; saved token is never shown, and can be kept, replaced, or cleared |
 | `/settings` | Check interval, host request delay, max concurrent checks, fetch attempts |
@@ -122,11 +83,11 @@ Notifications are persisted in SQLite rather than sent fire-and-forget:
 
 - When a change is accepted, the new hash/body and all pending notification rows for that change are written in one transaction to `notifier.db` (`pages` and `pending` tables).
 - Each row carries URL, channel (`system`, `email`, `telegram`), target (address/chat), message, and optional icon bytes (favicon fetched as PNG for system notifications).
-- Delivery is attempted right after the change. Failures remain in `pending` and are retried after each later check of that URL. Deleting a page deletes its pending rows. The SQLite schema is created on startup; legacy `pages.csv` and `pending.json` files, if present, are imported and removed.
+- Delivery is attempted right after the change. Failures remain in `pending` and are retried after each later check of that URL. Deleting a page deletes its pending rows. The SQLite schema is created on startup.
 
 ## Filters
 
-Filters are plain JavaScript files in `scripts/` (`.js` only, max 256 KB, syntax-checked on save) executed with the embedded goja engine. They are managed from the Filters page, where the editor supports Tab/Shift+Tab to indent/outdent selected lines. Renaming a filter updates all routes that reference it; deleting one clears those route references.
+Filters are JavaScript stored in the `scripts` table of `notifier.db` (`name`, `source`, `modified`; `.js` names only, max 256 KB, syntax-checked on save) and executed with the embedded goja engine. They are managed from the Filters page, where the editor supports Tab/Shift+Tab to indent/outdent selected lines. Renaming a filter updates all routes that reference it; deleting one clears those route references. On a fresh database, `example.js` is seeded once from the embedded starter template (`web/starter/filter.js`) when the `scripts` table is empty.
 
 A filter must define `shouldNotify(input)`. It runs only after the page hash changes. `input` contains:
 
@@ -149,13 +110,13 @@ Returning an empty string or empty array suppresses the notification. Any other 
 
 For compatibility, a function declared with two or more parameters is called as `shouldNotify(previousBody, currentBody, input)`; functions with zero or one parameter receive `input` as their first argument.
 
-There is no stable "stable change" delay: a notification fires on the first check that produces a different hash. Filters are the intended way to ignore noisy changes (see `scripts/example.js`, which compares elements with a target CSS class, and the starter template shown for new filters).
+There is no "stable change" delay: a notification fires on the first check that produces a different hash. Filters are the intended way to ignore noisy changes (see the seeded `example.js`, which compares elements with a target CSS class).
 
 ## Docker
 
-The `Dockerfile` builds a Debian slim image with a non-root user, `/data` as the working directory and volume, and `scripts/` pre-copied to `/data/scripts/`. It expects `config.json` at `/data/config.json` (mount it) and runs with `-web 0.0.0.0:8080` by default.
+The `Dockerfile` builds a Debian slim image with a non-root user, `/data` as the working directory and volume (holding `notifier.db`), and no extra files beyond the binary and CA certificates. It runs with `-web 0.0.0.0:8080` by default.
 
-The included `compose.yaml` builds and runs the notifier with a named volume for `/data` (so `config.json`, `notifier.db`, and `/data/scripts` persist) and publishes the web UI on localhost:
+The included `compose.yaml` builds and runs the notifier with a named volume for `/data` (so `notifier.db` persists) and publishes the web UI on localhost:
 
 ```bash
 docker compose up -d --build
@@ -168,11 +129,10 @@ docker build -t notifier .
 docker run --rm \
   -p 127.0.0.1:8080:8080 \
   -v "$PWD/data:/data" \
-  -v "$PWD/config.json:/data/config.json:ro" \
   notifier
 ```
 
-Note that the web UI is exposed on `0.0.0.0` inside the container, so only publish the port to localhost (as above) or protect it. `config.json` must be writable if you want to save changes from the web UI (mount it read-write, or omit the mount and create one through the UI).
+Note that the web UI is exposed on `0.0.0.0` inside the container, so only publish the port to localhost (as above) or protect it.
 
 The image contains only `ca-certificates` and the binary. System notifications use `beeep`, which on Linux talks to a desktop notification daemon over D-Bus. A container without access to the host session D-Bus (e.g. `-v /run/user/$UID/bus:/run/user/10001/bus` and matching `DBUS_SESSION_BUS_ADDRESS`) will fail to deliver system notifications; they will stay queued and retried. Email and Telegram work without D-Bus.
 
@@ -183,21 +143,20 @@ cmd/notifier/          main entry point
 internal/notifier/
   app.go               startup, signal handling, web server, checker lifecycle
   checker.go           scheduling, content extraction, hashing, change handling
-  config.go            config loading, env/flag overrides, routing, atomic saves
+  config.go            stored config, env/flag overrides, routing, saves
   fetch.go             HTTP fetch/retry, favicon, hashing helpers
   notify.go            routing to channels, queueing, sending, retries
   render.go            embedded template rendering and static files
-  scripts.go           filter file management and goja execution
-  store.go             SQLite schema, pages/pending queries, legacy import
+  scripts.go           filter storage, example seeding, and goja execution
+  store.go             SQLite schema and pages/pending queries
   types.go             config/route/page/pending types and defaults
   web.go               HTTP handlers for the web UI and status API
 web/
   html/                embedded page templates
   css/, js/            embedded static assets (form handling, status polling, Tab handling)
-  starter/filter.js    starter filter template
+  starter/filter.js    starter filter template (seeded as example.js)
   embed.go             go:embed declarations
-scripts/               filter scripts (example.js and bundled examples)
-config.example.json    example configuration
+compose.yaml           Docker Compose setup with a named volume
 Dockerfile             multi-stage image build
 notifier.db            SQLite state file created at runtime (gitignored)
 ```
