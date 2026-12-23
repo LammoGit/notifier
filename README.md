@@ -134,7 +134,7 @@ docker run --rm \
 
 Note that the web UI is exposed on `0.0.0.0` inside the container, so only publish the port to localhost (as above) or protect it.
 
-The image contains only `ca-certificates` and the binary. System notifications use `beeep`, which on Linux talks to a desktop notification daemon over D-Bus. A container without access to the host session D-Bus (e.g. `-v /run/user/$UID/bus:/run/user/10001/bus` and matching `DBUS_SESSION_BUS_ADDRESS`) will fail to deliver system notifications; they will stay queued and retried. Email and Telegram work without D-Bus.
+The image contains only `ca-certificates` and the binary. System notifications use `beeep`, which on Linux talks to a desktop notification daemon over D-Bus. `compose.yaml` forwards the host session bus at `/run/user/${NOTIFIER_UID:-1000}/bus`, sets `DBUS_SESSION_BUS_ADDRESS` accordingly, and builds the container user with the same UID/GID (default `1000:1000`) so D-Bus authentication succeeds. If your host user has a different numeric UID or GID, run compose with `NOTIFIER_UID=$(id -u) NOTIFIER_GID=$(id -g) docker compose up -d --build`. Without the bus mount the system notifications stay queued and retried; email and Telegram work without D-Bus.
 
 ## Project layout
 
