@@ -1,11 +1,18 @@
 services:
   notifier:
-    build: .
+    build:
+      context: .
+      args:
+        APP_UID: ${NOTIFIER_UID:-1000}
+        APP_GID: ${NOTIFIER_GID:-1000}
     restart: unless-stopped
     ports:
       - "127.0.0.1:8080:8080"
+    environment:
+      DBUS_SESSION_BUS_ADDRESS: unix:path=/run/user/${NOTIFIER_UID:-1000}/bus
     volumes:
       - notifier-data:/data
+      - /run/user/${NOTIFIER_UID:-1000}/bus:/run/user/${NOTIFIER_UID:-1000}/bus
 
 volumes:
   notifier-data:
